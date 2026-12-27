@@ -311,9 +311,9 @@ def build_order(
         "client_order_id": client_order_id,
     }
     if notional_usd is not None:
-        body["notional_usd"] = round(notional_usd, 2)
+        body["notional"] = f"{notional_usd:.2f}"
     elif qty is not None:
-        body["qty"] = math.floor(qty * 1_000_000) / 1_000_000  # 6 dp floor
+        body["qty"] = f"{math.floor(qty * 1_000_000) / 1_000_000:.6f}"  # 6 dp floor, string
     return body
 
 # ---------------------------------------------------------------------------
@@ -536,8 +536,10 @@ def main() -> None:
     print(f"\n[Live] Submitting {len(orders)} order(s)…")
     for o in orders:
         resp = curl_post("/v1/orders", o)
+        if not (resp.get('order') or {}).get('id'):
+            print(f"  !! order response: {str(resp)[:300]}")
         print(f"  → {o['client_order_id']} {o['side']} {o.get('symbol')} "
-              f"{o.get('notional_usd', o.get('qty'))} → {(resp.get('order') or {}).get('id', resp.get('order_id', '?'))}")
+              f"{o.get('notional', o.get('qty'))} → {(resp.get('order') or {}).get('id', resp.get('order_id', '?'))}")
         time.sleep(0.25)  # rate-limit guard
 
 if __name__ == "__main__":
