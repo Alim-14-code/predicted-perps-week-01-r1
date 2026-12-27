@@ -144,10 +144,11 @@ def fetch_hl_candles(symbol: str, interval: str = "1h", limit: int = 80) -> List
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
         return []
-    if isinstance(data, list):
-        return data
     if isinstance(data, dict):
-        return data.get("data", [])
+        data = data.get("data", [])
+    if isinstance(data, list):
+        # Hyperliquid returns oldest-first; normalize to newest-first.
+        return sorted(data, key=lambda c: c.get("t", 0), reverse=True)
     return []
 
 # ---------------------------------------------------------------------------
@@ -219,7 +220,7 @@ def get_equity_and_positions() -> Tuple[float, List[Dict[str, Any]]]:
     acct  = curl_get("/v1/account")
     equity = float(acct.get("equity", 100_000.0))
     positions_resp = curl_get("/v1/positions")
-    positions = positions_resp.get("positions", [])
+    positions = positions_resp.get("items", positions_resp.get("positions", []))
     return equity, positions
 
 # ---------------------------------------------------------------------------
@@ -381,8 +382,8 @@ def run(
         if action == "increase" and abs(pos_usd - target_notl) < DRIFT_THRESHOLD:
             action = "hold"
 
-        # Enforce minimum order
-        if target_notl < MIN_ORDER_USD:
+        # Enforce minimum order (never block a close/flat exit)
+        if action == "increase" and target_notl < MIN_ORDER_USD:
             action = "hold"
 
         # Hard stops
@@ -464,14 +465,24 @@ def run(
                     notional_usd=target_notl,
                 ))
             elif current_dir == t["signal_dir"]:
-                # Upsize
-                orders.append(build_order(
-                    symbol=sym,
-                    asset_class=info["asset_class"],
-                    side=t["signal_dir"],
-                    client_order_id=next_client_order_id(),
-                    notional_usd=target_notl,
-                ))
+                # Resize by the delta only, never the full target again.
+                delta = target_notl - t["pos_usd"]
+                if delta > DRIFT_THRESHOLD:
+                    orders.append(build_order(
+                        symbol=sym,
+                        asset_class=info["asset_class"],
+                        side=t["signal_dir"],
+                        client_order_id=next_client_order_id(),
+                        notional_usd=delta,
+                    ))
+                elif delta < -DRIFT_THRESHOLD and price > 0:
+                    orders.append(build_order(
+                        symbol=sym,
+                        asset_class=info["asset_class"],
+                        side="sell" if current_dir == "long" else "buy",
+                        client_order_id=next_client_order_id(),
+                        qty=abs(delta) / price,
+                    ))
             else:
                 # Reverse: close then open
                 qty = abs(float(pos.get("qty", 0)))
@@ -526,7 +537,7 @@ def main() -> None:
     for o in orders:
         resp = curl_post("/v1/orders", o)
         print(f"  → {o['client_order_id']} {o['side']} {o.get('symbol')} "
-              f"{o.get('notional_usd', o.get('qty'))} → {resp.get('order_id', '?')}")
+              f"{o.get('notional_usd', o.get('qty'))} → {(resp.get('order') or {}).get('id', resp.get('order_id', '?'))}")
         time.sleep(0.25)  # rate-limit guard
 
 if __name__ == "__main__":
