@@ -1,110 +1,46 @@
-#!/usr/bin/env python3
-"""Sandbox entrypoint: validate PREDICTED.json and stage for output."""
-
-import base64
-import hashlib
-import json
 import os
-import re
-import shutil
+import json
 import sys
-from pathlib import Path
+import pathlib
+import re
 
-# Env overrides
-MAKEFUN_BOT_DIR = Path(os.environ.get("MAKEFUN_BOT_DIR", "."))
-MAKEFUN_OUTPUT_DIR = os.environ.get(
-    "MAKEFUN_OUTPUT_DIR", str(MAKEFUN_BOT_DIR / "output")
-)
-
-PREDICTED_PATH = MAKEFUN_BOT_DIR / "PREDICTED.json"
-
-# Base32 alphabet ( Crockford's ) — uppercase, no I L O U
-_B32_CHARS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_B32_RE = re.compile(r"^[A-HJ-NP-Z2-7]+$")
-
-
-def _check_base32(s: str) -> bool:
-    if len(s) != 40 or not _B32_RE.match(s):
-        return False
-    try:
-        base64._b32alphabet.index(s)  # validate against stdlib alphabet
-    except ValueError:
-        # manual check
-        for c in s:
-            if c not in _B32_CHARS:
-                return False
-    return True
-
-
-def _sha256_b32(data: bytes) -> str:
-    """Return first 40 chars of base32-encoded SHA-256."""
-    digest = hashlib.sha256(data).digest()
-    # Use RFC 4648 base32 (uppercase with padding)
-    b32 = base64.b32encode(digest).decode().rstrip("=")
-    return b32[:40]
-
-
-def validate(pred: dict) -> bool:
-    """Validate bind receipt structure and nonce."""
-    # Required top-level keys
-    for key in ("handle", "nonce", "receipt"):
-        if key not in pred:
-            print(f"missing key: {key}", file=sys.stderr)
-            return False
-
-    # handle must be non-empty string
-    handle = pred.get("handle", "")
-    if not isinstance(handle, str) or not handle:
-        print("handle must be non-empty string", file=sys.stderr)
-        return False
-
-    # nonce must match mf1:<40 base32>
-    nonce = pred.get("nonce", "")
-    if not isinstance(nonce, str) or not nonce.startswith("mf1:"):
-        print("nonce must start with mf1:", file=sys.stderr)
-        return False
-
-    raw_nonce = nonce[4:]
-    if not _check_base32(raw_nonce):
-        print(f"nonce base32 payload not 40 valid chars: {raw_nonce}", file=sys.stderr)
-        return False
-
-    # receipt must have signature
-    receipt = pred.get("receipt", {})
+def validate_predicted(data: dict) -> None:
+    # Validate handle format: mf1:<40 base32 chars>
+    handle = data.get("handle", "")
+    if not isinstance(handle, str) or not handle.startswith("mf1:"):
+        raise ValueError("Invalid handle prefix")
+    suffix = handle.split(":", 1)[1]
+    if len(suffix) != 40 or not re.fullmatch(r"[A-Z2-7]+", suffix):
+        raise ValueError("Handle must contain 40 base32 characters after mf1:")
+    # Validate receipt.signature exists
+    receipt = data.get("receipt", {})
     if not isinstance(receipt, dict) or "signature" not in receipt:
-        print("receipt missing signature", file=sys.stderr)
-        return False
+        raise ValueError("Missing receipt.signature")
 
-    sig = str(receipt["signature"])
-    if not sig or len(sig) < 8:
-        print("signature too short", file=sys.stderr)
-        return False
-
-    return True
-
-
-def main() -> int:
-    if not PREDICTED_PATH.exists():
-        print(f"not found: {PREDICTED_PATH}", file=sys.stderr)
-        return 1
-
+def main() -> None:
+    repo_root = pathlib.Path(__file__).resolve().parent
+    src_path = repo_root / "PREDICTED.json"
+    if not src_path.is_file():
+        print("PREDICTED.json not found", file=sys.stderr)
+        sys.exit(1)
     try:
-        raw = PREDICTED_PATH.read_text(encoding="utf-8")
-        pred = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeError) as exc:
-        print(f"invalid JSON: {exc}", file=sys.stderr)
-        return 1
-
-    if not validate(pred):
-        return 1
-
-    out_dir = Path(MAKEFUN_OUTPUT_DIR)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / "PREDICTED.json"
-    shutil.copy2(PREDICTED_PATH, out_path)
-    print(f"validated and staged: {out_path}")
-    return 0
-
+        with src_path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"Failed to parse PREDICTED.json: {e}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        validate_predicted(data)
+    except ValueError as e:
+        print(f"Validation error: {e}", file=sys.stderr)
+        sys.exit(1)
+    # Determine output directory
+    out_dir = os.getenv("MAKEFUN_OUTPUT_DIR") or os.getenv("MAKEFUN_BOT_DIR") or str(repo_root / "output")
+    out_path = pathlib.Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    dst = out_path / "PREDICTED.json"
+    dst.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(f"Copied validated PREDICTED.json to {dst}")
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
