@@ -1,88 +1,66 @@
 #!/usr/bin/env python3
-"""
-Sandbox entrypoint for predicted-perps-week-01.
-Validates PREDICTED.json and copies it to the output directory.
-MAKEFUN_BOT_DIR / MAKEFUN_OUTPUT_DIR env overrides; repo-local fallback.
-No network, no secrets.
-"""
+"""Sandbox entrypoint: validate PREDICTED.json and copy to output dir."""
 import json
 import os
 import re
 import shutil
 import sys
-import base64
+from pathlib import Path
 
-REPO_DIR = os.environ.get(
-    "MAKEFUN_BOT_DIR",
-    os.path.dirname(os.path.abspath(__file__)),
-)
-OUTPUT_DIR = os.environ.get(
-    "MAKEFUN_OUTPUT_DIR",
-    os.path.join(REPO_DIR, "output"),
-)
+MAKEFUN_BOT_DIR = Path(os.environ.get("MAKEFUN_BOT_DIR", "/home/hatch/workspace/makefun-bounties/predicted-perps-week-01-r1"))
+MAKEFUN_OUTPUT_DIR = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "output"))
 
-INPUT_PATH = os.path.join(REPO_DIR, "PREDICTED.json")
-OUTPUT_PATH = os.path.join(OUTPUT_DIR, "PREDICTED.json")
+ID_PATTERN = re.compile(r"^mf1:[a-z2-7]{40}$")
 
-# ------------------------------------------------------------------
-# Validation helpers
-# ------------------------------------------------------------------
+def validate(input_path: Path) -> None:
+    with open(input_path, "r") as f:
+        data = json.load(f)
 
-NONCE_RE = re.compile(r"^mf1:[A-Za-z2-7]{40}$")  # mf1: + 40 base32 chars
+    # Validate top-level "handle"
+    handle = data.get("handle")
+    if handle != "asep-perp-steady":
+        sys.exit(f"FAIL: handle must be 'asep-perp-steady', got {handle!r}")
 
+    # Validate top-level "order" object
+    order = data.get("order")
+    if not isinstance(order, dict):
+        sys.exit("FAIL: top-level 'order' must be an object")
 
-def validate_json(payload: dict) -> None:
-    """Raise ValueError on any validation failure."""
-    # receipt.handle
-    handle = payload.get("receipt", {}).get("handle", "")
-    if not isinstance(handle, str) or not handle:
-        raise ValueError("receipt.handle is missing or not a non-empty string")
+    # Validate top-level "receipt" object
+    receipt = data.get("receipt")
+    if not isinstance(receipt, dict):
+        sys.exit("FAIL: top-level 'receipt' must be an object")
 
-    # receipt.nonce: mf1:<40 base32 chars>
-    nonce = payload.get("receipt", {}).get("nonce", "")
-    if not NONCE_RE.match(nonce):
-        raise ValueError(
-            f"receipt.nonce must match pattern mf1:<40 base32 chars>, got: {nonce!r}"
-        )
+    # Validate order.client_order_id
+    order_id = order.get("client_order_id")
+    if not isinstance(order_id, str) or not ID_PATTERN.match(order_id):
+        sys.exit(f"FAIL: order.client_order_id must match {ID_PATTERN.pattern}, got {order_id!r}")
 
-    # receipt.signature: must be present and look like a non-empty hex-ish string
-    sig = payload.get("receipt", {}).get("signature", "")
-    if not isinstance(sig, str) or len(sig) < 32:
-        raise ValueError(
-            f"receipt.signature is missing or too short, got: {sig!r}"
-        )
+    # Validate receipt.client_order_id matches order.client_order_id
+    receipt_id = receipt.get("client_order_id")
+    if receipt_id != order_id:
+        sys.exit(f"FAIL: receipt.client_order_id {receipt_id!r} != order {order_id!r}")
 
-    print(f"[main] PREDICTED.json validation passed")
-    print(f"  handle : {handle}")
-    print(f"  nonce  : {nonce}")
-    print(f"  siglen : {len(sig)} chars")
+    # Validate receipt.signature is a non-empty string
+    sig = receipt.get("signature")
+    if not isinstance(sig, str) or not sig.strip():
+        sys.exit(f"FAIL: receipt.signature must be a non-empty string, got {sig!r}")
 
+    print("PASS: PREDICTED.json valid")
 
 def main() -> None:
-    # Read input
-    if not os.path.exists(INPUT_PATH):
-        sys.stderr.write(f"[main] ERROR: {INPUT_PATH} not found\n")
-        sys.exit(1)
+    input_path = MAKEFUN_BOT_DIR / "PREDICTED.json"
+    validate(input_path)
 
-    with open(INPUT_PATH, "r", encoding="utf-8") as fh:
-        raw = fh.read().strip()
+    # Determine output path (repo-local fallback if env var not absolute)
+    output_dir = MAKEFUN_OUTPUT_DIR
+    if not output_dir.is_absolute():
+        output_dir = MAKEFUN_BOT_DIR / output_dir
 
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        sys.stderr.write(f"[main] ERROR: PREDICTED.json is not valid JSON: {exc}\n")
-        sys.exit(1)
-
-    # Validate
-    validate_json(payload)
-
-    # Prepare output directory
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-    # Copy
-    shutil.copy2(INPUT_PATH, OUTPUT_PATH)
-    print(f"[main] Copied PREDICTED.json -> {OUTPUT_PATH}")
-
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "PREDICTED.json"
+    shutil.copy2(input_path, output_path)
+    print(f"Copied to {output_path}")
 
 if __name__ == "__main__":
     main()
